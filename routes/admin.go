@@ -51,7 +51,14 @@ func RegisterAdminRoutes(router *gin.Engine) {
 		// Facility Charges (Running Folio)
 		adminGroup.GET("/facility-charges", admin.GetFacilityCharges)
 		adminGroup.POST("/facility-charges", admin.CreateFacilityCharge)
+		adminGroup.PUT("/facility-charges/:id", admin.UpdateFacilityCharge)
+		adminGroup.PATCH("/facility-charges/:id/send-front-desk", admin.SendFacilityChargeToFrontDesk)
 		adminGroup.DELETE("/facility-charges/:id", admin.DeleteFacilityCharge)
+
+		// Guest Blacklist (Cross-Branch)
+		adminGroup.GET("/blacklist", admin.GetBlacklist)
+		adminGroup.POST("/blacklist", admin.CreateBlacklistEntry)
+		adminGroup.DELETE("/blacklist/:id", admin.DeleteBlacklistEntry)
 
 		// Billing & Invoicing
 		adminGroup.GET("/bills", admin.GetBills)
@@ -75,6 +82,7 @@ func RegisterAdminRoutes(router *gin.Engine) {
 		adminGroup.GET("/reports/bookings", admin.GetBookingReport)
 		adminGroup.GET("/reports/reservations", admin.GetBookingReport)
 		adminGroup.GET("/reports/room-status", admin.GetRoomStatusReport)
+		adminGroup.GET("/reports/night-audit", admin.GetNightAuditReport)
 	}
 
 	// 2. Enterprise aliases matching BACKEND_INTEGRATION.md (/api/v1/hotel/*)
@@ -91,7 +99,14 @@ func RegisterAdminRoutes(router *gin.Engine) {
 		// Facility Charges (Running Folio)
 		v1HotelGroup.GET("/facility-charges", admin.GetFacilityCharges)
 		v1HotelGroup.POST("/facility-charges", admin.CreateFacilityCharge)
+		v1HotelGroup.PUT("/facility-charges/:id", admin.UpdateFacilityCharge)
+		v1HotelGroup.PATCH("/facility-charges/:id/send-front-desk", admin.SendFacilityChargeToFrontDesk)
 		v1HotelGroup.DELETE("/facility-charges/:id", admin.DeleteFacilityCharge)
+
+		// Guest Blacklist (Cross-Branch)
+		v1HotelGroup.GET("/blacklist", admin.GetBlacklist)
+		v1HotelGroup.POST("/blacklist", admin.CreateBlacklistEntry)
+		v1HotelGroup.DELETE("/blacklist/:id", admin.DeleteBlacklistEntry)
 
 		// Categories
 		v1HotelGroup.GET("/categories", admin.GetCategories)
@@ -135,5 +150,6 @@ func RegisterAdminRoutes(router *gin.Engine) {
 		v1HotelGroup.GET("/reports/bookings", admin.GetBookingReport)
 		v1HotelGroup.GET("/reports/reservations", admin.GetBookingReport)
 		v1HotelGroup.GET("/reports/room-status", admin.GetRoomStatusReport)
+		v1HotelGroup.GET("/reports/night-audit", admin.GetNightAuditReport)
 	}
 }

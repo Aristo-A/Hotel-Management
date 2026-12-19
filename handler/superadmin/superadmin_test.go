@@ -49,8 +49,10 @@ func setupSuperAdminTestDB(t *testing.T) {
 		&models.Bill{},
 		&models.BillItem{},
 		&models.Payment{},
+		&models.FacilityCharge{},
 		&models.HousekeepingLog{},
 		&models.ActivityLog{},
+		&models.GuestBlacklist{},
 	)
 	if err != nil {
 		t.Fatalf("failed to migrate test tables: %v", err)

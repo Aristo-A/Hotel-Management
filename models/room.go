@@ -6,9 +6,13 @@ type RoomCategory struct {
 	HotelID      string   `gorm:"type:uuid;not null;index;uniqueIndex:uq_hotel_cat_name" json:"hotelId"`
 	Name         string   `gorm:"size:100;not null;uniqueIndex:uq_hotel_cat_name" json:"name"`
 	Description  string   `gorm:"type:text" json:"description"`
-	DefaultRate  float64  `gorm:"type:numeric(10,2);not null" json:"defaultRate"`
-	BaseRate     float64  `gorm:"-" json:"baseRate,omitempty"`
-	MaxOccupancy int      `gorm:"default:2;not null" json:"maxOccupancy"`
+	DefaultRate   float64  `gorm:"type:numeric(10,2);not null" json:"defaultRate"`
+	BaseRate      float64  `gorm:"-" json:"baseRate,omitempty"`
+	EPRate        float64  `gorm:"type:numeric(12,2);not null;default:0" json:"epRate"`
+	CPRate        float64  `gorm:"type:numeric(12,2);not null;default:500" json:"cpRate"`
+	MAPRate       float64  `gorm:"type:numeric(12,2);not null;default:1100" json:"mapRate"`
+	APRate        float64  `gorm:"type:numeric(12,2);not null;default:1600" json:"apRate"`
+	MaxOccupancy  int      `gorm:"default:2;not null" json:"maxOccupancy"`
 	BedType      string   `gorm:"size:50;default:'Queen'" json:"bedType"`
 	RoomSize     int      `json:"roomSize"` // in sq meters
 	Size         int      `gorm:"-" json:"size,omitempty"`

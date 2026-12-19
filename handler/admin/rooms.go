@@ -26,6 +26,8 @@ type RoomDTO struct {
 	Status       string       `json:"status"`
 	Notes        string       `json:"notes"`
 	Description  string       `json:"description,omitempty"`
+	IsClean      bool         `json:"isClean"`
+	StateLabel   string       `json:"stateLabel"`
 	CurrentGuest *string      `json:"currentGuest"`
 	Category     *CategoryDTO `json:"category,omitempty"`
 	CreatedAt    time.Time    `json:"createdAt"`
@@ -74,6 +76,36 @@ func buildRoomDTO(room *models.Room) RoomDTO {
 		notes = room.Description
 	}
 
+	isClean := room.Status == "available"
+	if isClean {
+		var latestLog models.HousekeepingLog
+		if err := database.DB.Where("room_id = ? AND hotel_id = ?", room.ID, room.HotelID).
+			Order("created_at desc").
+			First(&latestLog).Error; err == nil {
+			if latestLog.HkStatus != "clean" && latestLog.HkStatus != "completed" {
+				isClean = false
+			}
+		}
+	}
+
+	stateLabel := "Clean"
+	switch room.Status {
+	case "available":
+		if !isClean {
+			stateLabel = "Dirty"
+		}
+	case "occupied":
+		stateLabel = "Occupied"
+	case "reserved":
+		stateLabel = "Reserved"
+	case "dirty":
+		stateLabel = "Dirty"
+	case "cleaning":
+		stateLabel = "Cleaning"
+	case "out_of_service":
+		stateLabel = "Out of Service"
+	}
+
 	return RoomDTO{
 		ID:           room.ID,
 		HotelID:      room.HotelID,
@@ -85,6 +117,8 @@ func buildRoomDTO(room *models.Room) RoomDTO {
 		Status:       room.Status,
 		Notes:        notes,
 		Description:  notes,
+		IsClean:      isClean,
+		StateLabel:   stateLabel,
 		CurrentGuest: currentGuest,
 		Category:     catDTO,
 		CreatedAt:    room.CreatedAt,

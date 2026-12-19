@@ -1,5 +1,29 @@
 # Hotel Management System — Development & Architecture Notes
 
+## V0.11 (2026-12-19) — Phase 2 Hospitality Persistence & `BACKEND_INTEGRATION.md` Sync
+
+* **Room Categories Meal Plan Pricing (`models/room.go`, `handler/admin/categories.go`, `handler/public/public.go`)**:
+  - Persisted `ep_rate` (default `0`), `cp_rate` (default `500`), `map_rate` (default `1100`), and `ap_rate` (default `1600`) natively in `room_categories`.
+  - Updated `CategoryDTO` and `PublicCategoryDTO` to return `epRate`, `cpRate`, `mapRate`, `apRate`, `taxAmount` (`rate * 0.12`), and `totalWithTax` (`rate * 1.12`).
+* **Extended Reservation, KYC & Pricing Persistence (`models/reservation.go`, `handler/admin/reservations.go`, `handler/public/public.go`)**:
+  - Added `adults`, `children`, `meal_plan`, `booking_source`, `travel_agency_name`, `nationality`, `is_foreign_guest`, `id_type`, `id_number`, `bags_count`, `food_preference`, `extra_services`, `payment_mode`, `advance_percent`, `credit_limit`, and `registered_by` to `reservations`.
+  - Added server-side validation rules: 2-month advance booking horizon (`checkIn <= TODAY + 2 months`), server-computed meal plan pricing (`mealAddon * adults * nights`), optional seasonal rate multipliers, and 50% advance payment settlement tracking (`advanceRequired`, `confirmationStatus`) for reservations `>= 24 hours` ahead.
+  - Added KYC persistence and mandatory Clean-Room Guard on `PATCH /api/admin/reservations/:id/check-in` (rejects with `409 Conflict` if room status is `dirty`, `cleaning`, `out_of_service`, `occupied`, or if latest housekeeping log is not `clean`/`completed`).
+* **Facilities Outlet Window Upgrades (`models/billing.go`, `handler/admin/facility_charges.go`)**:
+  - Added `room_id` and `sent_to_front_desk_at` to `facility_charges`, supporting `bar`, `swimming`, `swimming_pool`, `restaurant`, `spa`, `laundry`, `minibar`, `room_service`, `gym`, `transport`, `other`.
+  - Implemented `PUT /api/admin/facility-charges/:id` (atomically updates charge & linked `BillItem` and recalculates `Bill` subtotal, 12% GST, total, and balance) and `PATCH /api/admin/facility-charges/:id/send-front-desk`.
+* **Expanded Payment Methods (`handler/admin/billing.go`)**:
+  - Validated `cash`, `credit_card`, `debit_card`, `upi`, `online`, `online_banking`, `net_banking`, `bank_transfer`, `cheque`.
+* **Cross-Property Guest Blacklist (`models/guest_blacklist.go`, `handler/admin/blacklist.go`)**:
+  - Implemented `GET /api/admin/blacklist`, `POST /api/admin/blacklist`, `DELETE /api/admin/blacklist/:id`, plus `POST /api/public/blacklist/check`.
+  - Automatically blocks reservations and public bookings (`403 Forbidden`) matching blacklisted email or phone numbers.
+* **Night Audit & Forecast Report (`handler/admin/reports.go`)**:
+  - Implemented `GET /api/admin/reports/night-audit?date=YYYY-MM-DD` returning `occupiedYesterday`, `todayArrivals`, `departuresConfirmed`, `departuresPending`, `vacantCleanRooms`, `closedRevenueToday`, and `departmentTotals` (`room`, `bar`, `swimming`, `restaurant`, `minibar`, `laundry`, `spa`, `room_service`, `gym`, `other`).
+* **PostgreSQL Phase 2 Upgrade Script**: Added `docker/phase2_upgrade.sql` alongside GORM `AutoMigrate`.
+* **Test Suite Status**: 62 automated unit and integration tests passing across 9 packages (100% green).
+
+--------------------------------------------------------------------------------
+
 ## V0.10 (2026-11-20) — First Solid Production Release
 
 * **Platform Milestone Overview**:

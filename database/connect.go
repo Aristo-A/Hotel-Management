@@ -121,10 +121,11 @@ func Connect() {
 		&models.FacilityCharge{},
 		&models.HousekeepingLog{},
 		&models.ActivityLog{},
+		&models.GuestBlacklist{},
 	)
 	if err != nil {
 		log.Fatalf("Database auto-migration failed: %v", err)
 	}
 
-	log.Println("Database auto-migrations executed successfully (all 12 entities synchronized)")
+	log.Println("Database auto-migrations executed successfully (all 14 entities synchronized)")
 }

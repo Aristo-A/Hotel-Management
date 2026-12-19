@@ -1,8 +1,8 @@
-# Hotel Management System — Go Backend Platform (v0.10)
+# Hotel Management System — Go Backend Platform (v0.11)
 
-![Version](https://img.shields.io/badge/version-v0.10-blue.svg)
+![Version](https://img.shields.io/badge/version-v0.11-blue.svg)
 ![Go Version](https://img.shields.io/badge/go-1.21+-00ADD8.svg)
-![Tests](https://img.shields.io/badge/tests-57%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/tests-62%20passing-brightgreen.svg)
 ![Status](https://img.shields.io/badge/status-production--ready-success.svg)
 
 An enterprise-grade, multi-tenant Hotel Management System backend built with Go (Gin), PostgreSQL / SQLite, GORM, and JWT. It provides complete tenant isolation, role-based access control (RBAC), 12% GST compliance in Indian Rupees (₹), robust front desk reservation management, running billing folios, and standardized human-readable validation.
@@ -173,8 +173,13 @@ Base URL: `http://localhost:8080`
 | `POST` | `/api/v1/hotel/bills/:id/payments` | Record payment directly against folio | Same as POST /payments |
 | `GET` | `/api/v1/hotel/bills/:id/print` | Printable bill with letterhead | Complete invoice with hotel header |
 | `GET` | `/api/v1/hotel/facility-charges` | List running facility charges for folio | Query: `?reservationId=uuid&category=spa` |
-| `POST` | `/api/v1/hotel/facility-charges` | Add facility charge (restaurant, spa, minibar) | `{"reservationId": "uuid", "category": "spa", "description": "Massage", "amount": 2500}` |
+| `POST` | `/api/v1/hotel/facility-charges` | Add facility charge (`bar`, `swimming`, `restaurant`, `spa`, `minibar`, `gym`, etc.) | `{"reservationId": "uuid", "category": "spa", "description": "Massage", "amount": 2500}` |
+| `PUT` | `/api/admin/facility-charges/:id` | Update facility charge and atomically recalculate bill & 12% GST | `{"category": "swimming", "description": "Cabana", "amount": 1200}` |
+| `PATCH` | `/api/admin/facility-charges/:id/send-front-desk` | Mark facility charge as dispatched to Front Desk folio | None |
 | `DELETE` | `/api/v1/hotel/facility-charges/:id` | Remove erroneous facility charge | None |
+| `GET` | `/api/admin/blacklist` | List cross-property blacklisted guest profiles | Query: `?search=...` |
+| `POST` | `/api/admin/blacklist` | Add guest to cross-property blacklist | `{"name": "...", "email": "...", "phone": "...", "reason": "..."}` |
+| `DELETE` | `/api/admin/blacklist/:id` | Remove guest from blacklist | None |
 | `GET` | `/api/admin/payments/:id` | Retrieve single payment receipt | None |
 
 ---
@@ -190,6 +195,8 @@ Base URL: `http://localhost:8080`
 | `GET` | `/api/admin/reports/revenue` | Revenue report with GST collected, discounts, outstanding balances, and payment methods | Query: `?startDate=2024-12-01&endDate=2024-12-31` |
 | `GET` | `/api/admin/reports/housekeeping` | Housekeeping history, room turnover status & cleaning logs | Operational audit trail |
 | `GET` | `/api/admin/reports/bookings` | Booking distribution by status and arrival timelines | Reservation analytics |
+| `GET` | `/api/admin/reports/room-status` | Real-time room operational status grid counts | Instant room breakdown |
+| `GET` | `/api/admin/reports/night-audit` | Daily Night Audit & departmental revenue breakdown | Query: `?date=YYYY-MM-DD` |
 
 > 📖 **Full API Specifications & Schema Documentation:** See [`API_SPEC.md`](API_SPEC.md) for full request/response JSON schemas, error codes, and curl examples across all endpoints.
 
@@ -223,3 +230,4 @@ Zero raw Go/Gin validator reflection paths (e.g. `Field validation for 'RoomNumb
 - [x] **Step 8: 100% Frontend Integration & Enterprise Aliases** (Housekeeping operational board, facility charges running folios, printable letterhead folios, profile management, public catalog)
 - [x] **Step 9: Defensive Validation & Integrity Hardening** (Capacity limits, date interval overlap prevention, past date rejection, status transition locks, settled-bill safety)
 - [x] **Step 10: Human-Readable Error Layer (v0.10)** (Centralized binding translation, dual envelope, friendly plain-English messaging across 100% of endpoints)
+- [x] **Step 11: Phase 2 Hospitality Persistence & Night Audit (v0.11)** (Meal plan rates EP/CP/MAP/AP, KYC check-in & clean-room guard, 2-month booking horizon, 50% advance tracking, cross-property guest blacklist, facility edit/dispatch endpoints, Night Audit report)

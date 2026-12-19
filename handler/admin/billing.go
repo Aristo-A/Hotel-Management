@@ -149,6 +149,48 @@ func buildPaymentDTO(p *models.Payment) PaymentDTO {
 	}
 }
 
+var validPaymentMethods = map[string]bool{
+	"cash":           true,
+	"credit_card":    true,
+	"debit_card":     true,
+	"upi":            true,
+	"online":         true,
+	"online_banking": true,
+	"net_banking":    true,
+	"bank_transfer":  true,
+	"cheque":         true,
+}
+
+// RecalculateBillTotals sums all BillItem amounts and recomputes 12% GST, TotalAmount, Balance, and Status
+func RecalculateBillTotals(bill *models.Bill) {
+	var sum float64
+	database.DB.Model(&models.BillItem{}).Where("bill_id = ?", bill.ID).Select("COALESCE(SUM(amount), 0)").Scan(&sum)
+
+	bill.Subtotal = math.Round(sum*100) / 100
+	updateBillTotalsFromSubtotal(bill)
+}
+
+// ApplyBillSubtotalDelta adjusts bill subtotal by delta and recomputes 12% GST, TotalAmount, Balance, and Status
+func ApplyBillSubtotalDelta(bill *models.Bill, delta float64) {
+	bill.Subtotal = math.Max(0, math.Round((bill.Subtotal+delta)*100)/100)
+	updateBillTotalsFromSubtotal(bill)
+}
+
+func updateBillTotalsFromSubtotal(bill *models.Bill) {
+	bill.TaxAmount = math.Round(bill.Subtotal*bill.TaxRate*100) / 100
+	bill.TotalAmount = math.Round((bill.Subtotal+bill.TaxAmount-bill.Discount)*100) / 100
+	bill.Balance = math.Max(0, math.Round((bill.TotalAmount-bill.AmountPaid)*100)/100)
+
+	if bill.Balance == 0 && bill.AmountPaid > 0 {
+		bill.Status = "paid"
+	} else if bill.AmountPaid > 0 {
+		bill.Status = "partial"
+	} else if bill.Status != "cancelled" {
+		bill.Status = "unpaid"
+	}
+	database.DB.Save(bill)
+}
+
 func generateTxnID() string {
 	now := time.Now().Format("20060102")
 	n, _ := rand.Int(rand.Reader, big.NewInt(9000))
@@ -475,9 +517,12 @@ func ApplyDiscount(c *gin.Context) {
 
 // CreatePaymentRequest defines payload for recording a payment
 type CreatePaymentRequest struct {
-	BillID string  `json:"billId" binding:"required"`
-	Amount float64 `json:"amount" binding:"required"`
-	Method string  `json:"method"` // credit_card, cash, upi, bank_transfer
+	BillID          string  `json:"billId" binding:"required"`
+	Amount          float64 `json:"amount" binding:"required"`
+	Method          string  `json:"method"` // credit_card, cash, upi, bank_transfer, online, cheque
+	PaymentMethod   string  `json:"paymentMethod"`
+	ReferenceNumber string  `json:"referenceNumber"`
+	TransactionID   string  `json:"transactionId"`
 }
 
 // CreatePayment records payment against a bill and updates folio status
@@ -517,20 +562,38 @@ func CreatePayment(c *gin.Context) {
 
 	method := strings.ToLower(strings.TrimSpace(req.Method))
 	if method == "" {
+		method = strings.ToLower(strings.TrimSpace(req.PaymentMethod))
+	}
+	if method == "" {
 		method = "credit_card"
+	}
+	if !validPaymentMethods[method] {
+		util.SendError(c, http.StatusBadRequest, fmt.Sprintf("Unsupported payment method '%s'", method))
+		return
 	}
 
 	now := time.Now()
-	txnID := generateTxnID()
+	txnID := strings.TrimSpace(req.TransactionID)
+	if txnID == "" {
+		txnID = strings.TrimSpace(req.ReferenceNumber)
+	}
+	if txnID == "" {
+		txnID = generateTxnID()
+	}
+	refNum := strings.TrimSpace(req.ReferenceNumber)
+	if refNum == "" {
+		refNum = txnID
+	}
 
 	payment := models.Payment{
-		HotelID:       hotelID,
-		BillID:        bill.ID,
-		Amount:        req.Amount,
-		Method:        method,
-		Status:        "completed",
-		TransactionID: txnID,
-		PaidAt:        &now,
+		HotelID:         hotelID,
+		BillID:          bill.ID,
+		Amount:          req.Amount,
+		Method:          method,
+		ReferenceNumber: refNum,
+		Status:          "completed",
+		TransactionID:   txnID,
+		PaidAt:          &now,
 	}
 
 	if err := database.DB.Create(&payment).Error; err != nil {
@@ -753,12 +816,16 @@ func CreateBillPaymentByBillID(c *gin.Context) {
 		return
 	}
 
-	method := req.Method
+	method := strings.ToLower(strings.TrimSpace(req.Method))
 	if method == "" {
-		method = req.PaymentMethod
+		method = strings.ToLower(strings.TrimSpace(req.PaymentMethod))
 	}
 	if method == "" {
 		method = "cash"
+	}
+	if !validPaymentMethods[method] {
+		util.SendError(c, http.StatusBadRequest, fmt.Sprintf("Unsupported payment method '%s'", method))
+		return
 	}
 
 	refNum := req.ReferenceNumber

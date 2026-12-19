@@ -3,6 +3,7 @@ package admin
 import (
 	"math"
 	"net/http"
+	"strings"
 	"time"
 
 	"hotel-backend/database"
@@ -292,6 +293,150 @@ func GetRoomStatusReport(c *gin.Context) {
 			"outOfService": outOfService,
 			"total":        total,
 		},
+	})
+}
+
+// GetNightAuditReport produces daily Night Audit & Forecast KPIs and departmental revenue breakdown
+// GET /api/admin/reports/night-audit?date=YYYY-MM-DD
+// GET /api/v1/hotel/reports/night-audit?date=YYYY-MM-DD
+func GetNightAuditReport(c *gin.Context) {
+	hotelID := c.GetString("hotelID")
+	if hotelID == "" {
+		util.SendError(c, http.StatusUnauthorized, "Missing property tenant context")
+		return
+	}
+
+	dateParam := strings.TrimSpace(c.Query("date"))
+	now := time.Now()
+	auditDate := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, time.UTC)
+	if dateParam != "" {
+		parsed, err := time.Parse("2006-01-02", dateParam)
+		if err != nil {
+			util.SendError(c, http.StatusBadRequest, "Invalid audit date format (expected YYYY-MM-DD)")
+			return
+		}
+		auditDate = parsed
+	}
+
+	auditDateStr := auditDate.Format("2006-01-02")
+	yesterdayDate := auditDate.AddDate(0, 0, -1)
+	yesterdayStr := yesterdayDate.Format("2006-01-02")
+
+	var reservations []models.Reservation
+	database.DB.Preload("Room").Preload("Room.Category").
+		Where("hotel_id = ?", hotelID).
+		Find(&reservations)
+
+	var occupiedYesterday int64
+	todayArrivals := make([]ReservationDTO, 0)
+	departuresConfirmed := make([]ReservationDTO, 0)
+	departuresPending := make([]ReservationDTO, 0)
+
+	for i := range reservations {
+		r := &reservations[i]
+		ciStr := r.CheckIn.Format("2006-01-02")
+		coStr := r.CheckOut.Format("2006-01-02")
+
+		if r.Status != "cancelled" && ciStr <= yesterdayStr && coStr > yesterdayStr {
+			occupiedYesterday++
+		}
+		if r.Status != "cancelled" && ciStr == auditDateStr {
+			todayArrivals = append(todayArrivals, buildReservationDTO(r))
+		}
+		if r.Status == "checked_out" && coStr == auditDateStr {
+			departuresConfirmed = append(departuresConfirmed, buildReservationDTO(r))
+		}
+		if r.Status == "checked_in" && coStr == auditDateStr {
+			departuresPending = append(departuresPending, buildReservationDTO(r))
+		}
+	}
+
+	var vacantCleanRooms int64
+	database.DB.Model(&models.Room{}).Where("hotel_id = ? AND status = 'available'", hotelID).Count(&vacantCleanRooms)
+
+	var payments []models.Payment
+	database.DB.Where("hotel_id = ? AND status = 'completed'", hotelID).Find(&payments)
+	closedRevenueToday := 0.0
+	for _, p := range payments {
+		pDate := p.CreatedAt
+		if p.PaidAt != nil {
+			pDate = *p.PaidAt
+		}
+		if pDate.Format("2006-01-02") == auditDateStr {
+			closedRevenueToday += p.Amount
+		}
+	}
+	closedRevenueToday = math.Round(closedRevenueToday*100) / 100
+
+	deptTotals := map[string]float64{
+		"room":         0,
+		"bar":          0,
+		"swimming":     0,
+		"restaurant":   0,
+		"minibar":      0,
+		"laundry":      0,
+		"spa":          0,
+		"room_service": 0,
+		"gym":          0,
+		"other":        0,
+	}
+
+	var charges []models.FacilityCharge
+	database.DB.Where("hotel_id = ?", hotelID).Find(&charges)
+	fcTotal := 0.0
+	for _, fc := range charges {
+		cat := strings.ToLower(strings.TrimSpace(fc.Category))
+		if cat == "swimming_pool" {
+			cat = "swimming"
+		}
+		if _, exists := deptTotals[cat]; !exists {
+			cat = "other"
+		}
+		deptTotals[cat] = math.Round((deptTotals[cat]+fc.Amount)*100) / 100
+		fcTotal += fc.Amount
+	}
+
+	var totalBillsSubtotal struct {
+		Total float64
+	}
+	database.DB.Model(&models.Bill{}).
+		Select("COALESCE(SUM(subtotal), 0) as total").
+		Where("hotel_id = ? AND status != 'cancelled'", hotelID).
+		Scan(&totalBillsSubtotal)
+
+	deptTotals["room"] = math.Max(0, math.Round((totalBillsSubtotal.Total-fcTotal)*100)/100)
+
+	totalRevenueAllDepts := 0.0
+	for _, v := range deptTotals {
+		totalRevenueAllDepts += v
+	}
+	totalRevenueAllDepts = math.Round(totalRevenueAllDepts*100) / 100
+
+	seasonName, seasonMultiplier := util.GetSeasonForDate(auditDate)
+
+	reportData := gin.H{
+		"date":                     auditDateStr,
+		"yesterdayDate":            yesterdayStr,
+		"occupiedYesterday":        occupiedYesterday,
+		"todayArrivals":            todayArrivals,
+		"todayArrivalsCount":       len(todayArrivals),
+		"departuresConfirmed":      departuresConfirmed,
+		"departuresConfirmedCount": len(departuresConfirmed),
+		"departuresPending":        departuresPending,
+		"departuresPendingCount":   len(departuresPending),
+		"vacantCleanRooms":         vacantCleanRooms,
+		"closedRevenueToday":       closedRevenueToday,
+		"totalRevenueAllDepts":     totalRevenueAllDepts,
+		"departmentTotals":         deptTotals,
+		"seasonName":               seasonName,
+		"seasonMultiplier":         seasonMultiplier,
+		"currency":                 "INR",
+		"reportType":               "night_audit",
+	}
+
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"data":    reportData,
 	})
 }
 

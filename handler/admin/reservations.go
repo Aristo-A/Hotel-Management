@@ -2,7 +2,9 @@ package admin
 
 import (
 	"crypto/rand"
+	"errors"
 	"fmt"
+	"io"
 	"math"
 	"math/big"
 	"net/http"
@@ -19,39 +21,66 @@ import (
 
 // ReservationDTO formats reservation records for the front desk
 type ReservationDTO struct {
-	ID               string    `json:"id"`
-	BookingReference string    `json:"bookingReference"`
-	HotelID          string    `json:"hotelId"`
-	RoomID           *string   `json:"roomId"`
-	RoomNumber       string    `json:"roomNumber"`
-	CategoryID       string    `json:"categoryId,omitempty"`
-	CategoryName     string    `json:"categoryName"`
-	GuestID          *string   `json:"guestId,omitempty"`
-	GuestName        string    `json:"guestName"`
-	GuestEmail       string    `json:"guestEmail"`
-	GuestPhone       string    `json:"guestPhone"`
-	CheckIn          string    `json:"checkIn"`
-	CheckOut         string    `json:"checkOut"`
-	Nights           int       `json:"nights"`
-	NumGuests        int       `json:"numGuests"`
-	RoomRate         float64   `json:"roomRate"`
-	Subtotal         float64   `json:"subtotal"`
-	TaxRate          float64   `json:"taxRate"`
-	TaxAmount        float64   `json:"taxAmount"`
-	TotalAmount      float64   `json:"totalAmount"`
-	Status           string    `json:"status"`
-	SpecialRequests  string    `json:"specialRequests,omitempty"`
-	CreatedAt        time.Time `json:"createdAt"`
+	ID                 string    `json:"id"`
+	BookingReference   string    `json:"bookingReference"`
+	HotelID            string    `json:"hotelId"`
+	RoomID             *string   `json:"roomId"`
+	RoomNumber         string    `json:"roomNumber"`
+	CategoryID         string    `json:"categoryId,omitempty"`
+	CategoryName       string    `json:"categoryName"`
+	GuestID            *string   `json:"guestId,omitempty"`
+	GuestName          string    `json:"guestName"`
+	GuestEmail         string    `json:"guestEmail"`
+	GuestPhone         string    `json:"guestPhone"`
+	CheckIn            string    `json:"checkIn"`
+	CheckOut           string    `json:"checkOut"`
+	Nights             int       `json:"nights"`
+	NumGuests          int       `json:"numGuests"`
+	Adults             int       `json:"adults"`
+	NumAdults          int       `json:"numAdults"`
+	Children           int       `json:"children"`
+	NumKids            int       `json:"numKids"`
+	MealPlan           string    `json:"mealPlan"`
+	MealPlanCharge     float64   `json:"mealPlanCharge"`
+	BookingSource      string    `json:"bookingSource"`
+	TravelAgencyName   string    `json:"travelAgencyName,omitempty"`
+	Nationality        string    `json:"nationality"`
+	IsForeignGuest     bool      `json:"isForeignGuest"`
+	IDType             string    `json:"idType"`
+	IDNumber           string    `json:"idNumber,omitempty"`
+	BagsCount          int       `json:"bagsCount"`
+	NumBags            int       `json:"numBags"`
+	FoodPreference     string    `json:"foodPreference"`
+	ExtraServices      []string  `json:"extraServices"`
+	PaymentMode        string    `json:"paymentMode,omitempty"`
+	AdvancePercent     float64   `json:"advancePercent"`
+	AdvanceRequired    float64   `json:"advanceRequired"`
+	AdvancePaid        float64   `json:"advancePaid"`
+	AmountPaid         float64   `json:"amountPaid"`
+	ConfirmationStatus string    `json:"confirmationStatus"`
+	CreditLimit        float64   `json:"creditLimit"`
+	RegisteredBy       string    `json:"registeredBy,omitempty"`
+	RatePerNight       float64   `json:"ratePerNight"`
+	RoomRate           float64   `json:"roomRate"`
+	Subtotal           float64   `json:"subtotal"`
+	TaxRate            float64   `json:"taxRate"`
+	TaxAmount          float64   `json:"taxAmount"`
+	TotalAmount        float64   `json:"totalAmount"`
+	Status             string    `json:"status"`
+	SpecialRequests    string    `json:"specialRequests,omitempty"`
+	CreatedAt          time.Time `json:"createdAt"`
 }
 
 func buildReservationDTO(resv *models.Reservation) ReservationDTO {
 	roomNum := "TBA"
 	catName := "Standard Room"
 	catID := ""
+	var cat *models.RoomCategory
 
 	if resv.Room != nil {
 		roomNum = resv.Room.RoomNumber
 		if resv.Room.Category != nil {
+			cat = resv.Room.Category
 			catName = resv.Room.Category.Name
 			catID = resv.Room.Category.ID
 		}
@@ -60,44 +89,129 @@ func buildReservationDTO(resv *models.Reservation) ReservationDTO {
 		if err := database.DB.Preload("Category").Where("id = ?", *resv.RoomID).First(&r).Error; err == nil {
 			roomNum = r.RoomNumber
 			if r.Category != nil {
+				cat = r.Category
 				catName = r.Category.Name
 				catID = r.Category.ID
 			}
 		}
 	}
 
-	subtotal := math.Round(resv.RoomRate*float64(resv.Nights)*100) / 100
+	nights := resv.Nights
+	if nights < 1 {
+		nights = 1
+	}
+	adults := resv.Adults
+	if adults < 1 {
+		adults = 1
+	}
+	mealPlan, ok := util.NormalizeMealPlan(resv.MealPlan)
+	if !ok {
+		mealPlan = "EP"
+	}
+
+	roomSubtotal := math.Round(resv.RoomRate*float64(nights)*100) / 100
+	mealPlanCharge := math.Round(util.MealPlanNightlyRate(cat, mealPlan)*float64(adults)*float64(nights)*100) / 100
 	taxRate := 0.12
-	taxAmount := math.Round(subtotal*taxRate*100) / 100
-	total := resv.TotalAmount
-	if total <= 0 {
+
+	var subtotal, taxAmount, total float64
+	if resv.TotalAmount > 0 {
+		total = resv.TotalAmount
+		subtotal = math.Round((total/(1+taxRate))*100) / 100
+		taxAmount = math.Round((total-subtotal)*100) / 100
+	} else {
+		subtotal = math.Round((roomSubtotal+mealPlanCharge)*100) / 100
+		taxAmount = math.Round(subtotal*taxRate*100) / 100
 		total = math.Round((subtotal+taxAmount)*100) / 100
 	}
 
+	var amountPaid float64
+	var bill models.Bill
+	if err := database.DB.Where("reservation_id = ?", resv.ID).First(&bill).Error; err == nil {
+		amountPaid = bill.AmountPaid
+	}
+
+	advReq := 0.0
+	if resv.AdvancePercent > 0 {
+		advReq = math.Round(total*(resv.AdvancePercent/100.0)*100) / 100
+	}
+	confStatus := "confirmed"
+	if resv.Status == "cancelled" {
+		confStatus = "cancelled"
+	} else if advReq > 0 && amountPaid < advReq {
+		confStatus = "pending_advance"
+	}
+
+	creditLimit := resv.CreditLimit
+	if creditLimit <= 0 {
+		creditLimit = 25000
+	}
+	nationality := resv.Nationality
+	if nationality == "" {
+		nationality = "Indian"
+	}
+	idType := resv.IDType
+	if idType == "" {
+		idType = "Aadhaar"
+	}
+	bookingSource := resv.BookingSource
+	if bookingSource == "" {
+		bookingSource = "online"
+	}
+	foodPref := resv.FoodPreference
+	if foodPref == "" {
+		foodPref = "No Preference"
+	}
+	extraServices := util.DecodeStringList(resv.ExtraServices)
+
 	return ReservationDTO{
-		ID:               resv.ID,
-		BookingReference: resv.BookingReference,
-		HotelID:          resv.HotelID,
-		RoomID:           resv.RoomID,
-		RoomNumber:       roomNum,
-		CategoryID:       catID,
-		CategoryName:     catName,
-		GuestID:          resv.GuestID,
-		GuestName:        resv.GuestName,
-		GuestEmail:       resv.GuestEmail,
-		GuestPhone:       resv.GuestPhone,
-		CheckIn:          resv.CheckIn.Format("2006-01-02"),
-		CheckOut:         resv.CheckOut.Format("2006-01-02"),
-		Nights:           resv.Nights,
-		NumGuests:        resv.NumGuests,
-		RoomRate:         resv.RoomRate,
-		Subtotal:         subtotal,
-		TaxRate:          taxRate,
-		TaxAmount:        taxAmount,
-		TotalAmount:      total,
-		Status:           resv.Status,
-		SpecialRequests:  resv.SpecialRequests,
-		CreatedAt:        resv.CreatedAt,
+		ID:                 resv.ID,
+		BookingReference:   resv.BookingReference,
+		HotelID:            resv.HotelID,
+		RoomID:             resv.RoomID,
+		RoomNumber:         roomNum,
+		CategoryID:         catID,
+		CategoryName:       catName,
+		GuestID:            resv.GuestID,
+		GuestName:          resv.GuestName,
+		GuestEmail:         resv.GuestEmail,
+		GuestPhone:         resv.GuestPhone,
+		CheckIn:            resv.CheckIn.Format("2006-01-02"),
+		CheckOut:           resv.CheckOut.Format("2006-01-02"),
+		Nights:             nights,
+		NumGuests:          resv.NumGuests,
+		Adults:             adults,
+		NumAdults:          adults,
+		Children:           resv.Children,
+		NumKids:            resv.Children,
+		MealPlan:           mealPlan,
+		MealPlanCharge:     mealPlanCharge,
+		BookingSource:      bookingSource,
+		TravelAgencyName:   resv.TravelAgencyName,
+		Nationality:        nationality,
+		IsForeignGuest:     resv.IsForeignGuest,
+		IDType:             idType,
+		IDNumber:           resv.IDNumber,
+		BagsCount:          resv.BagsCount,
+		NumBags:            resv.BagsCount,
+		FoodPreference:     foodPref,
+		ExtraServices:      extraServices,
+		PaymentMode:        resv.PaymentMode,
+		AdvancePercent:     resv.AdvancePercent,
+		AdvanceRequired:    advReq,
+		AdvancePaid:        amountPaid,
+		AmountPaid:         amountPaid,
+		ConfirmationStatus: confStatus,
+		CreditLimit:        creditLimit,
+		RegisteredBy:       resv.RegisteredBy,
+		RatePerNight:       resv.RoomRate,
+		RoomRate:           resv.RoomRate,
+		Subtotal:           subtotal,
+		TaxRate:            taxRate,
+		TaxAmount:          taxAmount,
+		TotalAmount:        total,
+		Status:             resv.Status,
+		SpecialRequests:    resv.SpecialRequests,
+		CreatedAt:          resv.CreatedAt,
 	}
 }
 
@@ -212,14 +326,37 @@ func GetReservationByID(c *gin.Context) {
 
 // CreateReservationRequest defines payload for staff booking creation
 type CreateReservationRequest struct {
-	RoomID          string `json:"roomId"`
-	GuestName       string `json:"guestName" binding:"required"`
-	GuestEmail      string `json:"guestEmail" binding:"required,email"`
-	GuestPhone      string `json:"guestPhone" binding:"required"`
-	CheckIn         string `json:"checkIn" binding:"required"`
-	CheckOut        string `json:"checkOut" binding:"required"`
-	NumGuests       int    `json:"numGuests"`
-	SpecialRequests string `json:"specialRequests"`
+	RoomID               string      `json:"roomId"`
+	GuestName            string      `json:"guestName" binding:"required"`
+	GuestEmail           string      `json:"guestEmail" binding:"required,email"`
+	GuestPhone           string      `json:"guestPhone" binding:"required"`
+	CheckIn              string      `json:"checkIn" binding:"required"`
+	CheckOut             string      `json:"checkOut" binding:"required"`
+	NumGuests            int         `json:"numGuests"`
+	Adults               int         `json:"adults"`
+	NumAdults            int         `json:"numAdults"`
+	Children             int         `json:"children"`
+	NumKids              int         `json:"numKids"`
+	MealPlan             string      `json:"mealPlan"`
+	BookingSource        string      `json:"bookingSource"`
+	TravelAgencyName     string      `json:"travelAgencyName"`
+	Nationality          string      `json:"nationality"`
+	IsForeignGuest       bool        `json:"isForeignGuest"`
+	IDType               string      `json:"idType"`
+	IDNumber             string      `json:"idNumber"`
+	BagsCount            int         `json:"bagsCount"`
+	NumBags              int         `json:"numBags"`
+	FoodPreference       string      `json:"foodPreference"`
+	ExtraServices        interface{} `json:"extraServices"`
+	PaymentMode          string      `json:"paymentMode"`
+	PreferredPaymentMode string      `json:"preferredPaymentMode"`
+	CreditLimit          float64     `json:"creditLimit"`
+	RegisteredBy         string      `json:"registeredBy"`
+	AdvancePaid          float64     `json:"advancePaid"`
+	ApplySeasonalPricing bool        `json:"applySeasonalPricing"`
+	SeasonName           string      `json:"seasonName"`
+	SeasonMultiplier     float64     `json:"seasonMultiplier"`
+	SpecialRequests      string      `json:"specialRequests"`
 }
 
 // CreateReservation creates a new reservation from the front desk
@@ -261,6 +398,13 @@ func CreateReservation(c *gin.Context) {
 		return
 	}
 
+	// Rule 1: Reject checkIn > TODAY + 2 months (advance booking horizon)
+	maxAdvanceDate := today.AddDate(0, 2, 0)
+	if checkIn.After(maxAdvanceDate) {
+		util.SendError(c, http.StatusBadRequest, fmt.Sprintf("Advance reservations cannot be placed more than 2 months in advance (on or before %s)", maxAdvanceDate.Format("2006-01-02")))
+		return
+	}
+
 	nights := int(checkOut.Sub(checkIn).Hours() / 24)
 	if nights < 1 {
 		nights = 1
@@ -270,9 +414,54 @@ func CreateReservation(c *gin.Context) {
 		return
 	}
 
+	adults := req.Adults
+	if adults <= 0 {
+		adults = req.NumAdults
+	}
+	children := req.Children
+	if children <= 0 {
+		children = req.NumKids
+	}
+	if children < 0 {
+		children = 0
+	}
+
 	numGuests := req.NumGuests
+	if adults <= 0 {
+		if numGuests > 0 {
+			adults = numGuests - children
+			if adults < 1 {
+				adults = 1
+			}
+		} else {
+			adults = 1
+		}
+	}
+	if numGuests < 1 {
+		numGuests = adults + children
+	}
 	if numGuests < 1 {
 		numGuests = 1
+	}
+
+	mealPlan, validMeal := util.NormalizeMealPlan(req.MealPlan)
+	if !validMeal {
+		util.SendError(c, http.StatusBadRequest, "Invalid meal plan selected (must be EP, CP, MAP, or AP)")
+		return
+	}
+
+	cleanEmail := strings.ToLower(strings.TrimSpace(req.GuestEmail))
+	cleanPhone := strings.TrimSpace(req.GuestPhone)
+
+	// Rule 3: Reject if guest matches guest_blacklist
+	if bl, _ := util.FindBlacklistedGuest(database.DB, cleanEmail, cleanPhone); bl != nil {
+		util.SendError(c, http.StatusForbidden, "Unable to create reservation: guest profile is currently restricted on the property group blacklist")
+		return
+	}
+
+	if req.AdvancePaid < 0 {
+		util.SendError(c, http.StatusBadRequest, "Advance payment amount cannot be negative")
+		return
 	}
 
 	// 1. Resolve room
@@ -282,6 +471,11 @@ func CreateReservation(c *gin.Context) {
 			Where("id = ? AND hotel_id = ?", req.RoomID, hotelID).
 			First(&room).Error; err != nil {
 			util.SendError(c, http.StatusBadRequest, "Selected room does not exist in this property")
+			return
+		}
+
+		if room.Status == "out_of_service" {
+			util.SendError(c, http.StatusConflict, fmt.Sprintf("Room %s is currently out of service", room.RoomNumber))
 			return
 		}
 
@@ -320,10 +514,75 @@ func CreateReservation(c *gin.Context) {
 	}
 
 	rate := room.Rate
-	subtotal := math.Round(rate*float64(nights)*100) / 100
+	if rate <= 0 && room.Category != nil {
+		rate = room.Category.DefaultRate
+	}
+	if req.ApplySeasonalPricing || req.SeasonName != "" || req.SeasonMultiplier > 0 {
+		_, serverSeasonMult := util.GetSeasonForDate(checkIn)
+		rate = math.Round(rate*serverSeasonMult*100) / 100
+	}
+
+	roomSubtotal := math.Round(rate*float64(nights)*100) / 100
+	mealPerAdultNight := util.MealPlanNightlyRate(room.Category, mealPlan)
+	mealPlanCharge := math.Round(mealPerAdultNight*float64(adults)*float64(nights)*100) / 100
+
+	subtotal := math.Round((roomSubtotal+mealPlanCharge)*100) / 100
 	taxRate := 0.12
 	taxAmount := math.Round(subtotal*taxRate*100) / 100
 	total := math.Round((subtotal+taxAmount)*100) / 100
+
+	advancePercent := 0.0
+	if checkIn.Sub(today) >= 24*time.Hour {
+		advancePercent = 50.0
+	}
+
+	bookingSource := strings.ToLower(strings.TrimSpace(req.BookingSource))
+	if bookingSource == "" {
+		bookingSource = "walk_in"
+	}
+	nationality := strings.TrimSpace(req.Nationality)
+	if nationality == "" {
+		nationality = "Indian"
+	}
+	idType := strings.TrimSpace(req.IDType)
+	if idType == "" {
+		if req.IsForeignGuest {
+			idType = "Passport"
+		} else {
+			idType = "Aadhaar"
+		}
+	}
+	bagsCount := req.BagsCount
+	if bagsCount <= 0 {
+		bagsCount = req.NumBags
+	}
+	if bagsCount < 0 {
+		bagsCount = 0
+	}
+	foodPref := strings.TrimSpace(req.FoodPreference)
+	if foodPref == "" {
+		foodPref = "No Preference"
+	}
+	extraServicesJSON, _ := util.ParseStringList(req.ExtraServices)
+	payMode := strings.ToLower(strings.TrimSpace(req.PaymentMode))
+	if payMode == "" {
+		payMode = strings.ToLower(strings.TrimSpace(req.PreferredPaymentMode))
+	}
+	creditLimit := req.CreditLimit
+	if creditLimit <= 0 {
+		creditLimit = 25000
+	}
+	registeredBy := strings.TrimSpace(req.RegisteredBy)
+	if registeredBy == "" {
+		if val, ok := c.Get("userID"); ok {
+			if uidStr, isStr := val.(string); isStr && uidStr != "" {
+				var u models.User
+				if err := database.DB.Where("id = ?", uidStr).First(&u).Error; err == nil {
+					registeredBy = u.Name
+				}
+			}
+		}
+	}
 
 	bookingRef := generateAdminBookingRef()
 
@@ -332,12 +591,28 @@ func CreateReservation(c *gin.Context) {
 		HotelID:          hotelID,
 		RoomID:           &room.ID,
 		GuestName:        strings.TrimSpace(req.GuestName),
-		GuestEmail:       strings.ToLower(strings.TrimSpace(req.GuestEmail)),
-		GuestPhone:       strings.TrimSpace(req.GuestPhone),
+		GuestEmail:       cleanEmail,
+		GuestPhone:       cleanPhone,
 		CheckIn:          checkIn,
 		CheckOut:         checkOut,
 		Nights:           nights,
 		NumGuests:        numGuests,
+		Adults:           adults,
+		Children:         children,
+		MealPlan:         mealPlan,
+		BookingSource:    bookingSource,
+		TravelAgencyName: strings.TrimSpace(req.TravelAgencyName),
+		Nationality:      nationality,
+		IsForeignGuest:   req.IsForeignGuest,
+		IDType:           idType,
+		IDNumber:         strings.TrimSpace(req.IDNumber),
+		BagsCount:        bagsCount,
+		FoodPreference:   foodPref,
+		ExtraServices:    extraServicesJSON,
+		PaymentMode:      payMode,
+		AdvancePercent:   advancePercent,
+		CreditLimit:      creditLimit,
+		RegisteredBy:     registeredBy,
 		RoomRate:         rate,
 		TotalAmount:      total,
 		Status:           "confirmed",
@@ -355,6 +630,22 @@ func CreateReservation(c *gin.Context) {
 		catName = room.Category.Name
 	}
 
+	billStatus := "unpaid"
+	amountPaid := 0.0
+	balance := total
+	var paidAt *time.Time
+	if req.AdvancePaid > 0 {
+		amountPaid = math.Round(req.AdvancePaid*100) / 100
+		balance = math.Max(0, math.Round((total-amountPaid)*100)/100)
+		if balance == 0 {
+			billStatus = "paid"
+		} else {
+			billStatus = "partial"
+		}
+		nowTime := time.Now()
+		paidAt = &nowTime
+	}
+
 	bill := models.Bill{
 		HotelID:       hotelID,
 		ReservationID: resv.ID,
@@ -369,8 +660,10 @@ func CreateReservation(c *gin.Context) {
 		TaxRate:       taxRate,
 		TaxAmount:     taxAmount,
 		TotalAmount:   total,
-		Balance:       total,
-		Status:        "unpaid",
+		AmountPaid:    amountPaid,
+		Balance:       balance,
+		Status:        billStatus,
+		PaidAt:        paidAt,
 	}
 	database.DB.Create(&bill)
 
@@ -379,9 +672,37 @@ func CreateReservation(c *gin.Context) {
 		Description: fmt.Sprintf("%s – %d nights @ ₹%.2f/night", catName, nights, rate),
 		Quantity:    nights,
 		UnitPrice:   rate,
-		Amount:      subtotal,
+		Amount:      roomSubtotal,
 	}
 	database.DB.Create(&billItem)
+
+	if mealPlanCharge > 0 {
+		database.DB.Create(&models.BillItem{
+			BillID:      bill.ID,
+			Description: fmt.Sprintf("Meal Plan (%s) – %d adult(s) × %d night(s)", mealPlan, adults, nights),
+			Quantity:    adults * nights,
+			UnitPrice:   mealPerAdultNight,
+			Amount:      mealPlanCharge,
+		})
+	}
+
+	if amountPaid > 0 {
+		pm := payMode
+		if pm == "" {
+			pm = "cash"
+		}
+		database.DB.Create(&models.Payment{
+			HotelID:          hotelID,
+			BillID:           bill.ID,
+			BookingReference: bookingRef,
+			GuestName:        resv.GuestName,
+			Amount:           amountPaid,
+			Method:           pm,
+			TransactionID:    generateTxnID(),
+			PaidAt:           paidAt,
+			Status:           "completed",
+		})
+	}
 
 	resv.Room = &room
 	dto := buildReservationDTO(&resv)
@@ -392,6 +713,32 @@ func CreateReservation(c *gin.Context) {
 		"data":        dto,
 		"reservation": dto,
 	})
+}
+
+// UpdateReservationRequest allows partial updates to a reservation
+type UpdateReservationRequest struct {
+	GuestName        string      `json:"guestName"`
+	GuestEmail       string      `json:"guestEmail"`
+	GuestPhone       string      `json:"guestPhone"`
+	NumGuests        int         `json:"numGuests"`
+	Adults           int         `json:"adults"`
+	NumAdults        int         `json:"numAdults"`
+	Children         int         `json:"children"`
+	NumKids          int         `json:"numKids"`
+	MealPlan         string      `json:"mealPlan"`
+	BookingSource    string      `json:"bookingSource"`
+	TravelAgencyName string      `json:"travelAgencyName"`
+	Nationality      string      `json:"nationality"`
+	IsForeignGuest   *bool       `json:"isForeignGuest"`
+	IDType           string      `json:"idType"`
+	IDNumber         string      `json:"idNumber"`
+	BagsCount        *int        `json:"bagsCount"`
+	NumBags          *int        `json:"numBags"`
+	FoodPreference   string      `json:"foodPreference"`
+	ExtraServices    interface{} `json:"extraServices"`
+	PaymentMode      string      `json:"paymentMode"`
+	CreditLimit      float64     `json:"creditLimit"`
+	SpecialRequests  string      `json:"specialRequests"`
 }
 
 // UpdateReservation updates reservation details
@@ -413,7 +760,7 @@ func UpdateReservation(c *gin.Context) {
 		return
 	}
 
-	var req CreateReservationRequest
+	var req UpdateReservationRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		util.SendBindingError(c, err)
 		return
@@ -431,6 +778,63 @@ func UpdateReservation(c *gin.Context) {
 	if req.SpecialRequests != "" {
 		resv.SpecialRequests = strings.TrimSpace(req.SpecialRequests)
 	}
+	if req.Adults > 0 {
+		resv.Adults = req.Adults
+	} else if req.NumAdults > 0 {
+		resv.Adults = req.NumAdults
+	}
+	if req.Children > 0 {
+		resv.Children = req.Children
+	} else if req.NumKids > 0 {
+		resv.Children = req.NumKids
+	}
+	if req.NumGuests > 0 {
+		resv.NumGuests = req.NumGuests
+	}
+	if req.MealPlan != "" {
+		if mp, ok := util.NormalizeMealPlan(req.MealPlan); ok {
+			resv.MealPlan = mp
+		} else {
+			util.SendError(c, http.StatusBadRequest, "Invalid meal plan selected (must be EP, CP, MAP, or AP)")
+			return
+		}
+	}
+	if req.BookingSource != "" {
+		resv.BookingSource = strings.ToLower(strings.TrimSpace(req.BookingSource))
+	}
+	if req.TravelAgencyName != "" {
+		resv.TravelAgencyName = strings.TrimSpace(req.TravelAgencyName)
+	}
+	if req.Nationality != "" {
+		resv.Nationality = strings.TrimSpace(req.Nationality)
+	}
+	if req.IsForeignGuest != nil {
+		resv.IsForeignGuest = *req.IsForeignGuest
+	}
+	if req.IDType != "" {
+		resv.IDType = strings.TrimSpace(req.IDType)
+	}
+	if req.IDNumber != "" {
+		resv.IDNumber = strings.TrimSpace(req.IDNumber)
+	}
+	if req.BagsCount != nil && *req.BagsCount >= 0 {
+		resv.BagsCount = *req.BagsCount
+	} else if req.NumBags != nil && *req.NumBags >= 0 {
+		resv.BagsCount = *req.NumBags
+	}
+	if req.FoodPreference != "" {
+		resv.FoodPreference = strings.TrimSpace(req.FoodPreference)
+	}
+	if req.ExtraServices != nil {
+		jsonStr, _ := util.ParseStringList(req.ExtraServices)
+		resv.ExtraServices = jsonStr
+	}
+	if req.PaymentMode != "" {
+		resv.PaymentMode = strings.ToLower(strings.TrimSpace(req.PaymentMode))
+	}
+	if req.CreditLimit > 0 {
+		resv.CreditLimit = req.CreditLimit
+	}
 
 	if err := database.DB.Save(&resv).Error; err != nil {
 		util.SendError(c, http.StatusInternalServerError, "Unable to update reservation details. Please try again.")
@@ -446,6 +850,23 @@ func UpdateReservation(c *gin.Context) {
 	})
 }
 
+// CheckInRequest captures optional KYC and advance settlement details at check-in
+type CheckInRequest struct {
+	Nationality    string      `json:"nationality"`
+	IsForeignGuest *bool       `json:"isForeignGuest"`
+	IDType         string      `json:"idType"`
+	IDNumber       string      `json:"idNumber"`
+	BagsCount      *int        `json:"bagsCount"`
+	NumBags        *int        `json:"numBags"`
+	FoodPreference string      `json:"foodPreference"`
+	ExtraServices  interface{} `json:"extraServices"`
+	PaymentMode    string      `json:"paymentMode"`
+	CreditLimit    float64     `json:"creditLimit"`
+	RegisteredBy   string      `json:"registeredBy"`
+	AdvancePaid    float64     `json:"advancePaid"`
+	Notes          string      `json:"notes"`
+}
+
 // CheckIn transitions reservation to checked_in and room to occupied
 // PATCH /api/admin/reservations/:id/check-in
 // POST /api/admin/reservations/:id/checkin
@@ -459,7 +880,7 @@ func CheckIn(c *gin.Context) {
 		return
 	}
 
-	if resv.Status != "confirmed" {
+	if resv.Status != "confirmed" && resv.Status != "pending" {
 		if resv.Status == "cancelled" {
 			util.SendError(c, http.StatusBadRequest, "Cannot check in a cancelled reservation")
 			return
@@ -472,7 +893,16 @@ func CheckIn(c *gin.Context) {
 		return
 	}
 
-	// Verify room is not currently occupied by another guest or out of service
+	var req CheckInRequest
+	if c.Request != nil && c.Request.Body != nil {
+		if err := c.ShouldBindJSON(&req); err != nil && !errors.Is(err, io.EOF) {
+			util.SendBindingError(c, err)
+			return
+		}
+	}
+
+	// Mandatory Clean-Room Guard: room status cannot be dirty, cleaning, out_of_service, or occupied
+	// AND latest housekeeping log (if any exists) must be clean/completed
 	if resv.RoomID != nil {
 		var r models.Room
 		if err := database.DB.Where("id = ? AND hotel_id = ?", *resv.RoomID, hotelID).First(&r).Error; err == nil {
@@ -480,15 +910,115 @@ func CheckIn(c *gin.Context) {
 				util.SendError(c, http.StatusConflict, fmt.Sprintf("Room %s is currently occupied by another guest", r.RoomNumber))
 				return
 			}
+			if r.Status == "dirty" || r.Status == "cleaning" {
+				util.SendError(c, http.StatusConflict, fmt.Sprintf("Room %s is currently marked '%s' and must be cleaned by housekeeping before check-in", r.RoomNumber, r.Status))
+				return
+			}
 			if r.Status == "out_of_service" {
 				util.SendError(c, http.StatusConflict, fmt.Sprintf("Room %s is out of service and unavailable for check-in", r.RoomNumber))
 				return
 			}
+
+			var latestHK models.HousekeepingLog
+			if errHK := database.DB.Where("room_id = ? AND hotel_id = ?", r.ID, hotelID).
+				Order("created_at desc").
+				First(&latestHK).Error; errHK == nil {
+				if latestHK.HkStatus != "clean" && latestHK.HkStatus != "completed" {
+					util.SendError(c, http.StatusConflict, fmt.Sprintf("Room %s has pending housekeeping status ('%s') and must be marked clean before check-in", r.RoomNumber, latestHK.HkStatus))
+					return
+				}
+			}
+		}
+	}
+
+	// Persist KYC verification & check-in fields
+	if strings.TrimSpace(req.Nationality) != "" {
+		resv.Nationality = strings.TrimSpace(req.Nationality)
+	}
+	if req.IsForeignGuest != nil {
+		resv.IsForeignGuest = *req.IsForeignGuest
+	}
+	if strings.TrimSpace(req.IDType) != "" {
+		resv.IDType = strings.TrimSpace(req.IDType)
+	}
+	if strings.TrimSpace(req.IDNumber) != "" {
+		resv.IDNumber = strings.TrimSpace(req.IDNumber)
+	}
+	if req.BagsCount != nil && *req.BagsCount >= 0 {
+		resv.BagsCount = *req.BagsCount
+	} else if req.NumBags != nil && *req.NumBags >= 0 {
+		resv.BagsCount = *req.NumBags
+	}
+	if strings.TrimSpace(req.FoodPreference) != "" {
+		resv.FoodPreference = strings.TrimSpace(req.FoodPreference)
+	}
+	if req.ExtraServices != nil {
+		jsonStr, _ := util.ParseStringList(req.ExtraServices)
+		resv.ExtraServices = jsonStr
+	}
+	if strings.TrimSpace(req.PaymentMode) != "" {
+		resv.PaymentMode = strings.ToLower(strings.TrimSpace(req.PaymentMode))
+	}
+	if req.CreditLimit > 0 {
+		resv.CreditLimit = req.CreditLimit
+	}
+	if strings.TrimSpace(req.RegisteredBy) != "" {
+		resv.RegisteredBy = strings.TrimSpace(req.RegisteredBy)
+	} else if resv.RegisteredBy == "" {
+		if val, ok := c.Get("userID"); ok {
+			if uidStr, isStr := val.(string); isStr && uidStr != "" {
+				var u models.User
+				if err := database.DB.Where("id = ?", uidStr).First(&u).Error; err == nil {
+					resv.RegisteredBy = u.Name
+				}
+			}
+		}
+	}
+	if strings.TrimSpace(req.Notes) != "" {
+		if resv.SpecialRequests != "" {
+			resv.SpecialRequests = resv.SpecialRequests + " | Check-In Notes: " + strings.TrimSpace(req.Notes)
+		} else {
+			resv.SpecialRequests = strings.TrimSpace(req.Notes)
 		}
 	}
 
 	resv.Status = "checked_in"
-	database.DB.Model(&resv).Update("status", "checked_in")
+	if err := database.DB.Save(&resv).Error; err != nil {
+		util.SendError(c, http.StatusInternalServerError, "Unable to complete check-in. Please try again.")
+		return
+	}
+
+	// Record advance settlement payment if supplied at check-in
+	if req.AdvancePaid > 0 {
+		var bill models.Bill
+		if err := database.DB.Where("reservation_id = ? AND hotel_id = ?", resv.ID, hotelID).First(&bill).Error; err == nil && bill.Status != "cancelled" && bill.Balance > 0 {
+			nowTime := time.Now()
+			pm := resv.PaymentMode
+			if pm == "" {
+				pm = "cash"
+			}
+			database.DB.Create(&models.Payment{
+				HotelID:          hotelID,
+				BillID:           bill.ID,
+				BookingReference: resv.BookingReference,
+				GuestName:        resv.GuestName,
+				Amount:           req.AdvancePaid,
+				Method:           pm,
+				TransactionID:    generateTxnID(),
+				PaidAt:           &nowTime,
+				Status:           "completed",
+			})
+			bill.AmountPaid = math.Round((bill.AmountPaid+req.AdvancePaid)*100) / 100
+			bill.Balance = math.Max(0, math.Round((bill.TotalAmount-bill.AmountPaid)*100)/100)
+			if bill.Balance == 0 {
+				bill.Status = "paid"
+				bill.PaidAt = &nowTime
+			} else {
+				bill.Status = "partial"
+			}
+			database.DB.Save(&bill)
+		}
+	}
 
 	// Update physical room status to occupied
 	if resv.RoomID != nil {

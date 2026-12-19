@@ -3,6 +3,7 @@ package admin
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -22,6 +23,12 @@ type CategoryDTO struct {
 	Description  string    `json:"description"`
 	BaseRate     float64   `json:"baseRate"`
 	DefaultRate  float64   `json:"defaultRate"`
+	EPRate       float64   `json:"epRate"`
+	CPRate       float64   `json:"cpRate"`
+	MAPRate      float64   `json:"mapRate"`
+	APRate       float64   `json:"apRate"`
+	TaxAmount    float64   `json:"taxAmount"`
+	TotalWithTax float64   `json:"totalWithTax"`
 	MaxOccupancy int       `json:"maxOccupancy"`
 	BedType      string    `json:"bedType"`
 	Size         int       `json:"size"`
@@ -79,6 +86,21 @@ func buildCategoryDTO(cat *models.RoomCategory) CategoryDTO {
 		rate = cat.BaseRate
 	}
 
+	cpRate := cat.CPRate
+	if cpRate == 0 {
+		cpRate = 500
+	}
+	mapRate := cat.MAPRate
+	if mapRate == 0 {
+		mapRate = 1100
+	}
+	apRate := cat.APRate
+	if apRate == 0 {
+		apRate = 1600
+	}
+	taxAmount := math.Round(rate*0.12*100) / 100
+	totalWithTax := math.Round((rate+taxAmount)*100) / 100
+
 	return CategoryDTO{
 		ID:           cat.ID,
 		HotelID:      cat.HotelID,
@@ -86,6 +108,12 @@ func buildCategoryDTO(cat *models.RoomCategory) CategoryDTO {
 		Description:  cat.Description,
 		BaseRate:     rate,
 		DefaultRate:  rate,
+		EPRate:       cat.EPRate,
+		CPRate:       cpRate,
+		MAPRate:      mapRate,
+		APRate:       apRate,
+		TaxAmount:    taxAmount,
+		TotalWithTax: totalWithTax,
 		MaxOccupancy: cat.MaxOccupancy,
 		BedType:      cat.BedType,
 		Size:         size,
@@ -104,6 +132,10 @@ type CategoryRequest struct {
 	Description  string      `json:"description"`
 	DefaultRate  float64     `json:"defaultRate"`
 	BaseRate     float64     `json:"baseRate"`
+	EPRate       *float64    `json:"epRate"`
+	CPRate       *float64    `json:"cpRate"`
+	MAPRate      *float64    `json:"mapRate"`
+	APRate       *float64    `json:"apRate"`
 	MaxOccupancy int         `json:"maxOccupancy"`
 	BedType      string      `json:"bedType"`
 	RoomSize     int         `json:"roomSize"`
@@ -297,11 +329,48 @@ func CreateCategory(c *gin.Context) {
 	amenitiesStr := parseAmenitiesToString(req.Amenities)
 	imagesStr := parseImagesToString(req.Images, req.Image)
 
+	epRate := 0.0
+	if req.EPRate != nil {
+		if *req.EPRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "EP meal plan rate cannot be negative")
+			return
+		}
+		epRate = *req.EPRate
+	}
+	cpRate := 500.0
+	if req.CPRate != nil {
+		if *req.CPRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "CP meal plan rate cannot be negative")
+			return
+		}
+		cpRate = *req.CPRate
+	}
+	mapRate := 1100.0
+	if req.MAPRate != nil {
+		if *req.MAPRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "MAP meal plan rate cannot be negative")
+			return
+		}
+		mapRate = *req.MAPRate
+	}
+	apRate := 1600.0
+	if req.APRate != nil {
+		if *req.APRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "AP meal plan rate cannot be negative")
+			return
+		}
+		apRate = *req.APRate
+	}
+
 	category := models.RoomCategory{
 		HotelID:      hotelID,
 		Name:         cleanName,
 		Description:  strings.TrimSpace(req.Description),
 		DefaultRate:  rate,
+		EPRate:       epRate,
+		CPRate:       cpRate,
+		MAPRate:      mapRate,
+		APRate:       apRate,
 		MaxOccupancy: maxOcc,
 		BedType:      bed,
 		RoomSize:     size,
@@ -407,6 +476,34 @@ func UpdateCategory(c *gin.Context) {
 	}
 	if req.Images != nil || req.Image != "" {
 		cat.Images = parseImagesToString(req.Images, req.Image)
+	}
+	if req.EPRate != nil {
+		if *req.EPRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "EP meal plan rate cannot be negative")
+			return
+		}
+		cat.EPRate = *req.EPRate
+	}
+	if req.CPRate != nil {
+		if *req.CPRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "CP meal plan rate cannot be negative")
+			return
+		}
+		cat.CPRate = *req.CPRate
+	}
+	if req.MAPRate != nil {
+		if *req.MAPRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "MAP meal plan rate cannot be negative")
+			return
+		}
+		cat.MAPRate = *req.MAPRate
+	}
+	if req.APRate != nil {
+		if *req.APRate < 0 {
+			util.SendError(c, http.StatusBadRequest, "AP meal plan rate cannot be negative")
+			return
+		}
+		cat.APRate = *req.APRate
 	}
 
 	if err := database.DB.Save(&cat).Error; err != nil {

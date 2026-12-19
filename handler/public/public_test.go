@@ -43,8 +43,10 @@ func setupPublicTestDB(t *testing.T) {
 		&models.Bill{},
 		&models.BillItem{},
 		&models.Payment{},
+		&models.FacilityCharge{},
 		&models.HousekeepingLog{},
 		&models.ActivityLog{},
+		&models.GuestBlacklist{},
 	)
 	if err != nil {
 		t.Fatalf("failed to migrate test tables: %v", err)
@@ -115,6 +117,7 @@ func setupPublicTestDB(t *testing.T) {
 		publicGroup.GET("/hotels/:hotelId/availability", CheckAvailability)
 		publicGroup.POST("/bookings", CreateBooking)
 		publicGroup.GET("/bookings/:bookingReference", GetBookingByRef)
+		publicGroup.POST("/blacklist/check", CheckPublicBlacklist)
 	}
 
 	v1Public := testRouter.Group("/api/v1/public")
@@ -470,5 +473,114 @@ func TestPublic_Validation_Guards(t *testing.T) {
 
 	if wPhone.Code != http.StatusBadRequest {
 		t.Errorf("expected 400 Bad Request for short phone number, got %d", wPhone.Code)
+	}
+
+	// 4. Advance booking horizon (> 2 months in advance) -> 400
+	tooFarIn := now.AddDate(0, 3, 5).Format("2006-01-02")
+	tooFarOut := now.AddDate(0, 3, 7).Format("2006-01-02")
+	farPayload := map[string]interface{}{
+		"hotelId":    seededHotelID,
+		"roomId":     seededRoomID,
+		"guestName":  "Future Planner",
+		"guestEmail": "future@example.com",
+		"guestPhone": "+91 98765 43210",
+		"checkIn":    tooFarIn,
+		"checkOut":   tooFarOut,
+		"numGuests":  1,
+	}
+	bodyFar, _ := json.Marshal(farPayload)
+	reqFar, _ := http.NewRequest(http.MethodPost, "/api/public/bookings", bytes.NewBuffer(bodyFar))
+	reqFar.Header.Set("Content-Type", "application/json")
+	wFar := httptest.NewRecorder()
+	testRouter.ServeHTTP(wFar, reqFar)
+
+	if wFar.Code != http.StatusBadRequest {
+		t.Errorf("expected 400 Bad Request for booking > 2 months ahead, got %d", wFar.Code)
+	}
+}
+
+func TestPublic_Phase2_MealPlans_Advance_And_Blacklist(t *testing.T) {
+	setupPublicTestDB(t)
+
+	// Add blacklist entry
+	database.DB.Create(&models.GuestBlacklist{
+		Name:   "Blocked User",
+		Email:  "blocked@example.in",
+		Phone:  "+91 91111 22222",
+		Reason: "Unpaid balance",
+	})
+
+	// 1. Check public blacklist pre-check
+	blCheckBody, _ := json.Marshal(map[string]string{"email": "blocked@example.in"})
+	reqCheck, _ := http.NewRequest(http.MethodPost, "/api/public/blacklist/check", bytes.NewBuffer(blCheckBody))
+	reqCheck.Header.Set("Content-Type", "application/json")
+	wCheck := httptest.NewRecorder()
+	testRouter.ServeHTTP(wCheck, reqCheck)
+	if wCheck.Code != http.StatusOK {
+		t.Fatalf("expected 200 on blacklist check, got %d", wCheck.Code)
+	}
+	var checkRes map[string]interface{}
+	json.Unmarshal(wCheck.Body.Bytes(), &checkRes)
+	if checkRes["blacklisted"] != true {
+		t.Errorf("expected blacklisted=true, got %v", checkRes["blacklisted"])
+	}
+
+	now := time.Now()
+	checkIn := now.AddDate(0, 0, 5).Format("2006-01-02")
+	checkOut := now.AddDate(0, 0, 7).Format("2006-01-02")
+
+	// 2. Booking attempt by blacklisted guest -> 403 Forbidden
+	blBookingBody, _ := json.Marshal(map[string]interface{}{
+		"hotelId":    seededHotelID,
+		"roomId":     seededRoomID,
+		"guestName":  "Blocked User",
+		"guestEmail": "blocked@example.in",
+		"guestPhone": "+91 91111 22222",
+		"checkIn":    checkIn,
+		"checkOut":   checkOut,
+		"numGuests":  1,
+	})
+	reqBLBook, _ := http.NewRequest(http.MethodPost, "/api/public/bookings", bytes.NewBuffer(blBookingBody))
+	reqBLBook.Header.Set("Content-Type", "application/json")
+	wBLBook := httptest.NewRecorder()
+	testRouter.ServeHTTP(wBLBook, reqBLBook)
+	if wBLBook.Code != http.StatusForbidden {
+		t.Errorf("expected 403 Forbidden for blacklisted guest booking, got %d", wBLBook.Code)
+	}
+
+	// 3. Valid CP meal plan booking with 50% advance payment
+	// Room 5000 * 2 nights = 10000; CP (500 * 2 adults * 2 nights = 2000) => Subtotal 12000; 12% GST = 1440; Total = 13440; 50% Advance = 6720
+	validBody, _ := json.Marshal(map[string]interface{}{
+		"hotelId":        seededHotelID,
+		"roomId":         seededRoomID,
+		"guestName":      "Rohan Mehta",
+		"guestEmail":     "rohan.mehta@example.in",
+		"guestPhone":     "+91 98200 12345",
+		"checkIn":        checkIn,
+		"checkOut":       checkOut,
+		"numGuests":      2,
+		"adults":         2,
+		"children":       0,
+		"mealPlan":       "CP",
+		"bookingSource":  "travel_agency",
+		"travelAgencyName": "MakeMyTrip",
+		"extraServices":  []string{"Baby Crib", "Quiet Room"},
+		"advancePaid":    6720,
+	})
+	reqValid, _ := http.NewRequest(http.MethodPost, "/api/public/bookings", bytes.NewBuffer(validBody))
+	reqValid.Header.Set("Content-Type", "application/json")
+	wValid := httptest.NewRecorder()
+	testRouter.ServeHTTP(wValid, reqValid)
+	if wValid.Code != http.StatusCreated {
+		t.Fatalf("expected 201 Created, got %d: %s", wValid.Code, wValid.Body.String())
+	}
+	var validRes map[string]interface{}
+	json.Unmarshal(wValid.Body.Bytes(), &validRes)
+	bData := validRes["data"].(map[string]interface{})
+	if bData["subtotal"].(float64) != 12000 || bData["totalAmount"].(float64) != 13440 {
+		t.Errorf("expected subtotal=12000, total=13440, got subtotal=%v, total=%v", bData["subtotal"], bData["totalAmount"])
+	}
+	if bData["confirmationStatus"] != "confirmed" || bData["advanceRequired"].(float64) != 6720 {
+		t.Errorf("expected confirmationStatus='confirmed' and advanceRequired=6720, got %v / %v", bData["confirmationStatus"], bData["advanceRequired"])
 	}
 }

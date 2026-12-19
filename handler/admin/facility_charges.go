@@ -14,29 +14,95 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var validFacilityCategories = map[string]bool{
+	"bar":           true,
+	"swimming":      true,
+	"swimming_pool": true,
+	"restaurant":    true,
+	"spa":           true,
+	"laundry":       true,
+	"minibar":       true,
+	"room_service":  true,
+	"gym":           true,
+	"transport":     true,
+	"other":         true,
+}
+
 // FacilityChargeDTO formats facility charge items for the folio
 type FacilityChargeDTO struct {
-	ID               string    `json:"id"`
-	ReservationID    string    `json:"reservationId"`
-	BookingReference string    `json:"bookingReference"`
-	GuestName        string    `json:"guestName"`
-	RoomNumber       string    `json:"roomNumber"`
-	Category         string    `json:"category"`
-	Description      string    `json:"description"`
-	Amount           float64   `json:"amount"`
-	RecordedAt       time.Time `json:"recordedAt"`
-	ChargedAt        time.Time `json:"chargedAt"`
-	RecordedBy       string    `json:"recordedBy"`
-	ChargedBy        string    `json:"chargedBy"`
-	Currency         string    `json:"currency"`
+	ID                string     `json:"id"`
+	ReservationID     string     `json:"reservationId"`
+	RoomID            *string    `json:"roomId,omitempty"`
+	BookingReference  string     `json:"bookingReference"`
+	GuestName         string     `json:"guestName"`
+	RoomNumber        string     `json:"roomNumber"`
+	Category          string     `json:"category"`
+	Description       string     `json:"description"`
+	Amount            float64    `json:"amount"`
+	SentToFrontDeskAt *time.Time `json:"sentToFrontDeskAt,omitempty"`
+	RecordedAt        time.Time  `json:"recordedAt"`
+	ChargedAt         time.Time  `json:"chargedAt"`
+	RecordedBy        string     `json:"recordedBy"`
+	ChargedBy         string     `json:"chargedBy"`
+	Currency          string     `json:"currency"`
 }
 
 // CreateFacilityChargeRequest payload
 type CreateFacilityChargeRequest struct {
-	ReservationID string  `json:"reservationId" binding:"required"`
-	Category      string  `json:"category" binding:"required"`
-	Description   string  `json:"description" binding:"required"`
-	Amount        float64 `json:"amount" binding:"required,gt=0"`
+	ReservationID   string  `json:"reservationId" binding:"required"`
+	Category        string  `json:"category" binding:"required"`
+	Description     string  `json:"description" binding:"required"`
+	Amount          float64 `json:"amount" binding:"required,gt=0"`
+	SendToFrontDesk bool    `json:"sendToFrontDesk"`
+}
+
+// UpdateFacilityChargeRequest payload
+type UpdateFacilityChargeRequest struct {
+	Category    string  `json:"category"`
+	Description string  `json:"description"`
+	Amount      float64 `json:"amount"`
+}
+
+func buildFacilityChargeDTO(fc *models.FacilityCharge, hotelID string) FacilityChargeDTO {
+	guestName := "Guest"
+	bookingRef := ""
+	roomNum := ""
+	roomID := fc.RoomID
+
+	var resv models.Reservation
+	if err := database.DB.Preload("Room").Where("id = ? AND hotel_id = ?", fc.ReservationID, hotelID).First(&resv).Error; err == nil {
+		guestName = resv.GuestName
+		bookingRef = resv.BookingReference
+		if roomID == nil {
+			roomID = resv.RoomID
+		}
+		if resv.Room != nil {
+			roomNum = resv.Room.RoomNumber
+		}
+	}
+
+	recordedBy := fc.ChargedBy
+	if recordedBy == "" {
+		recordedBy = "Front Desk Staff"
+	}
+
+	return FacilityChargeDTO{
+		ID:                fc.ID,
+		ReservationID:     fc.ReservationID,
+		RoomID:            roomID,
+		BookingReference:  bookingRef,
+		GuestName:         guestName,
+		RoomNumber:        roomNum,
+		Category:          fc.Category,
+		Description:       fc.Description,
+		Amount:            fc.Amount,
+		SentToFrontDeskAt: fc.SentToFrontDeskAt,
+		RecordedAt:        fc.ChargedAt,
+		ChargedAt:         fc.ChargedAt,
+		RecordedBy:        recordedBy,
+		ChargedBy:         recordedBy,
+		Currency:          "INR",
+	}
 }
 
 // GetFacilityCharges lists running incidental charges for checked-in guests
@@ -57,11 +123,12 @@ func GetFacilityCharges(c *gin.Context) {
 	if reservationID != "" {
 		query = query.Where("reservation_id = ?", reservationID)
 	}
-	if categoryFilter != "" && categoryFilter != "all" && categoryFilter != "All" {
+	if categoryFilter != "" && !strings.EqualFold(categoryFilter, "all") {
 		query = query.Where("LOWER(category) = ?", strings.ToLower(categoryFilter))
 	}
 	if search != "" {
-		query = query.Where("description LIKE ? OR category LIKE ?", "%"+search+"%", "%"+search+"%")
+		s := "%" + strings.ToLower(search) + "%"
+		query = query.Where("LOWER(description) LIKE ? OR LOWER(category) LIKE ?", s, s)
 	}
 
 	var charges []models.FacilityCharge
@@ -71,40 +138,8 @@ func GetFacilityCharges(c *gin.Context) {
 	}
 
 	dtos := make([]FacilityChargeDTO, 0, len(charges))
-	for _, fc := range charges {
-		guestName := "Guest"
-		bookingRef := ""
-		roomNum := ""
-
-		var resv models.Reservation
-		if err := database.DB.Preload("Room").Where("id = ? AND hotel_id = ?", fc.ReservationID, hotelID).First(&resv).Error; err == nil {
-			guestName = resv.GuestName
-			bookingRef = resv.BookingReference
-			if resv.Room != nil {
-				roomNum = resv.Room.RoomNumber
-			}
-		}
-
-		recordedBy := fc.ChargedBy
-		if recordedBy == "" {
-			recordedBy = "Front Desk Staff"
-		}
-
-		dtos = append(dtos, FacilityChargeDTO{
-			ID:               fc.ID,
-			ReservationID:    fc.ReservationID,
-			BookingReference: bookingRef,
-			GuestName:        guestName,
-			RoomNumber:       roomNum,
-			Category:         fc.Category,
-			Description:      fc.Description,
-			Amount:           fc.Amount,
-			RecordedAt:       fc.ChargedAt,
-			ChargedAt:        fc.ChargedAt,
-			RecordedBy:       recordedBy,
-			ChargedBy:        recordedBy,
-			Currency:         "INR",
-		})
+	for i := range charges {
+		dtos = append(dtos, buildFacilityChargeDTO(&charges[i], hotelID))
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -131,7 +166,6 @@ func CreateFacilityCharge(c *gin.Context) {
 		return
 	}
 
-	// Verify reservation exists for this hotel
 	var resv models.Reservation
 	if err := database.DB.Preload("Room").Where("id = ? AND hotel_id = ?", req.ReservationID, hotelID).First(&resv).Error; err != nil {
 		util.SendError(c, http.StatusNotFound, "Reservation not found in this hotel property")
@@ -153,6 +187,10 @@ func CreateFacilityCharge(c *gin.Context) {
 		util.SendError(c, http.StatusBadRequest, "Charge category and description cannot be empty")
 		return
 	}
+	if !validFacilityCategories[cat] {
+		util.SendError(c, http.StatusBadRequest, fmt.Sprintf("Unsupported facility category '%s'", cat))
+		return
+	}
 
 	chargedBy := "Front Desk"
 	var uid *string
@@ -166,15 +204,23 @@ func CreateFacilityCharge(c *gin.Context) {
 		}
 	}
 
+	now := time.Now()
+	var sentAt *time.Time
+	if req.SendToFrontDesk {
+		sentAt = &now
+	}
+
 	charge := models.FacilityCharge{
-		HotelID:         hotelID,
-		ReservationID:   resv.ID,
-		ChargedByUserID: uid,
-		ChargedBy:       chargedBy,
-		Category:        strings.ToLower(strings.TrimSpace(req.Category)),
-		Description:     strings.TrimSpace(req.Description),
-		Amount:          math.Round(req.Amount*100) / 100,
-		ChargedAt:       time.Now(),
+		HotelID:           hotelID,
+		ReservationID:     resv.ID,
+		RoomID:            resv.RoomID,
+		ChargedByUserID:   uid,
+		ChargedBy:         chargedBy,
+		Category:          cat,
+		Description:       desc,
+		Amount:            math.Round(req.Amount*100) / 100,
+		SentToFrontDeskAt: sentAt,
+		ChargedAt:         now,
 	}
 
 	if err := database.DB.Create(&charge).Error; err != nil {
@@ -182,29 +228,20 @@ func CreateFacilityCharge(c *gin.Context) {
 		return
 	}
 
-	// If reservation has a bill in 'bills', add a line item and recalculate
+	// Add matching line item to linked bill and recalculate totals
 	var bill models.Bill
 	if err := database.DB.Where("reservation_id = ? AND hotel_id = ?", resv.ID, hotelID).First(&bill).Error; err == nil {
 		itemDesc := fmt.Sprintf("%s (%s)", charge.Description, charge.Category)
-		lineItem := models.BillItem{
+		database.DB.Create(&models.BillItem{
 			BillID:      bill.ID,
 			Description: itemDesc,
 			Quantity:    1,
 			UnitPrice:   charge.Amount,
 			Amount:      charge.Amount,
-		}
-		database.DB.Create(&lineItem)
-
-		// Recalculate bill financial totals with 12% GST
-		bill.Subtotal = math.Round((bill.Subtotal+charge.Amount)*100) / 100
-		tax := math.Round(bill.Subtotal*bill.TaxRate*100) / 100
-		bill.TaxAmount = tax
-		bill.TotalAmount = math.Round((bill.Subtotal+tax-bill.Discount)*100) / 100
-		bill.Balance = math.Round((bill.TotalAmount-bill.AmountPaid)*100) / 100
-		database.DB.Save(&bill)
+		})
+		ApplyBillSubtotalDelta(&bill, charge.Amount)
 	}
 
-	// Activity log
 	database.DB.Create(&models.ActivityLog{
 		HotelID: &hotelID,
 		UserID:  uid,
@@ -212,30 +249,132 @@ func CreateFacilityCharge(c *gin.Context) {
 		Details: fmt.Sprintf("Recorded charge of ₹%.2f for %s (Ref: %s)", charge.Amount, charge.Category, resv.BookingReference),
 	})
 
-	roomNum := ""
-	if resv.Room != nil {
-		roomNum = resv.Room.RoomNumber
-	}
-
-	dto := FacilityChargeDTO{
-		ID:               charge.ID,
-		ReservationID:    resv.ID,
-		BookingReference: resv.BookingReference,
-		GuestName:        resv.GuestName,
-		RoomNumber:       roomNum,
-		Category:         charge.Category,
-		Description:      charge.Description,
-		Amount:           charge.Amount,
-		RecordedAt:       charge.ChargedAt,
-		ChargedAt:        charge.ChargedAt,
-		RecordedBy:       chargedBy,
-		ChargedBy:        chargedBy,
-		Currency:         "INR",
-	}
-
+	dto := buildFacilityChargeDTO(&charge, hotelID)
 	c.JSON(http.StatusCreated, gin.H{
 		"success": true,
 		"message": "Facility charge added successfully",
+		"data":    dto,
+		"charge":  dto,
+	})
+}
+
+// UpdateFacilityCharge atomically updates category, description, or amount and recalculates the linked bill folio
+// PUT /api/admin/facility-charges/:id
+// PUT /api/v1/hotel/facility-charges/:id
+func UpdateFacilityCharge(c *gin.Context) {
+	hotelID := c.GetString("hotelID")
+	if hotelID == "" {
+		util.SendError(c, http.StatusUnauthorized, "Missing property tenant context")
+		return
+	}
+
+	chargeID := c.Param("id")
+	var charge models.FacilityCharge
+	if err := database.DB.Where("id = ? AND hotel_id = ?", chargeID, hotelID).First(&charge).Error; err != nil {
+		util.SendError(c, http.StatusNotFound, "Facility charge not found")
+		return
+	}
+
+	var resv models.Reservation
+	if err := database.DB.Where("id = ? AND hotel_id = ?", charge.ReservationID, hotelID).First(&resv).Error; err == nil {
+		if resv.Status == "cancelled" || resv.Status == "checked_out" {
+			util.SendError(c, http.StatusBadRequest, fmt.Sprintf("Cannot update charges for a reservation in '%s' status", resv.Status))
+			return
+		}
+	}
+
+	var req UpdateFacilityChargeRequest
+	if err := c.ShouldBindJSON(&req); err != nil {
+		util.SendBindingError(c, err)
+		return
+	}
+
+	oldItemDesc := fmt.Sprintf("%s (%s)", charge.Description, charge.Category)
+	oldAmount := charge.Amount
+
+	if strings.TrimSpace(req.Category) != "" {
+		cat := strings.ToLower(strings.TrimSpace(req.Category))
+		if !validFacilityCategories[cat] {
+			util.SendError(c, http.StatusBadRequest, fmt.Sprintf("Unsupported facility category '%s'", cat))
+			return
+		}
+		charge.Category = cat
+	}
+	if strings.TrimSpace(req.Description) != "" {
+		charge.Description = strings.TrimSpace(req.Description)
+	}
+	if req.Amount < 0 {
+		util.SendError(c, http.StatusBadRequest, "Charge amount cannot be negative")
+		return
+	}
+	if req.Amount > 0 {
+		charge.Amount = math.Round(req.Amount*100) / 100
+	}
+
+	if err := database.DB.Save(&charge).Error; err != nil {
+		util.SendError(c, http.StatusInternalServerError, "Unable to update facility charge. Please try again.")
+		return
+	}
+
+	// Update linked bill item and recalculate bill totals with 12% GST
+	var bill models.Bill
+	if err := database.DB.Where("reservation_id = ? AND hotel_id = ?", charge.ReservationID, hotelID).First(&bill).Error; err == nil {
+		newItemDesc := fmt.Sprintf("%s (%s)", charge.Description, charge.Category)
+		var existingItem models.BillItem
+		if errItem := database.DB.Where("bill_id = ? AND description = ? AND amount = ?", bill.ID, oldItemDesc, oldAmount).First(&existingItem).Error; errItem == nil {
+			existingItem.Description = newItemDesc
+			existingItem.UnitPrice = charge.Amount
+			existingItem.Amount = charge.Amount
+			database.DB.Save(&existingItem)
+		} else {
+			database.DB.Create(&models.BillItem{
+				BillID:      bill.ID,
+				Description: newItemDesc,
+				Quantity:    1,
+				UnitPrice:   charge.Amount,
+				Amount:      charge.Amount,
+			})
+		}
+		ApplyBillSubtotalDelta(&bill, charge.Amount-oldAmount)
+	}
+
+	dto := buildFacilityChargeDTO(&charge, hotelID)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "Facility charge updated and folio recalculated",
+		"data":    dto,
+		"charge":  dto,
+	})
+}
+
+// SendFacilityChargeToFrontDesk marks a facility charge as dispatched to the front desk bill
+// PATCH /api/admin/facility-charges/:id/send-front-desk
+// PATCH /api/v1/hotel/facility-charges/:id/send-front-desk
+func SendFacilityChargeToFrontDesk(c *gin.Context) {
+	hotelID := c.GetString("hotelID")
+	if hotelID == "" {
+		util.SendError(c, http.StatusUnauthorized, "Missing property tenant context")
+		return
+	}
+
+	chargeID := c.Param("id")
+	var charge models.FacilityCharge
+	if err := database.DB.Where("id = ? AND hotel_id = ?", chargeID, hotelID).First(&charge).Error; err != nil {
+		util.SendError(c, http.StatusNotFound, "Facility charge not found")
+		return
+	}
+
+	now := time.Now()
+	charge.SentToFrontDeskAt = &now
+	if err := database.DB.Model(&charge).Update("sent_to_front_desk_at", &now).Error; err != nil {
+		util.SendError(c, http.StatusInternalServerError, "Unable to mark facility charge as dispatched. Please try again.")
+		return
+	}
+
+	dto := buildFacilityChargeDTO(&charge, hotelID)
+	c.JSON(http.StatusOK, gin.H{
+		"success": true,
+		"message": "Facility charge dispatched to Front Desk folio",
 		"data":    dto,
 		"charge":  dto,
 	})
@@ -258,32 +397,16 @@ func DeleteFacilityCharge(c *gin.Context) {
 		return
 	}
 
-	// Delete from database
 	if err := database.DB.Delete(&charge).Error; err != nil {
 		util.SendError(c, http.StatusInternalServerError, "Unable to remove facility charge. Please try again.")
 		return
 	}
 
-	// Remove matching line item from folio and recalculate totals
 	var bill models.Bill
 	if err := database.DB.Where("reservation_id = ? AND hotel_id = ?", charge.ReservationID, hotelID).First(&bill).Error; err == nil {
 		itemDesc := fmt.Sprintf("%s (%s)", charge.Description, charge.Category)
 		database.DB.Where("bill_id = ? AND description = ? AND amount = ?", bill.ID, itemDesc, charge.Amount).Delete(&models.BillItem{})
-
-		var sum float64
-		database.DB.Model(&models.BillItem{}).Where("bill_id = ?", bill.ID).Select("COALESCE(SUM(amount), 0)").Scan(&sum)
-		bill.Subtotal = sum
-		bill.TaxAmount = math.Round(bill.Subtotal*bill.TaxRate*100) / 100
-		bill.TotalAmount = math.Round((bill.Subtotal+bill.TaxAmount-bill.Discount)*100) / 100
-		bill.Balance = math.Max(0, math.Round((bill.TotalAmount-bill.AmountPaid)*100)/100)
-		if bill.Balance == 0 && bill.AmountPaid > 0 {
-			bill.Status = "paid"
-		} else if bill.AmountPaid > 0 {
-			bill.Status = "partial"
-		} else {
-			bill.Status = "unpaid"
-		}
-		database.DB.Save(&bill)
+		ApplyBillSubtotalDelta(&bill, -charge.Amount)
 	}
 
 	c.JSON(http.StatusOK, gin.H{

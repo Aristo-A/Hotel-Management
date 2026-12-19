@@ -19,6 +19,7 @@ func RegisterPublicRoutes(router *gin.Engine) {
 		publicGroup.GET("/categories/:id", public.GetPublicRoomDetail)
 		publicGroup.POST("/bookings", public.CreateBooking)
 		publicGroup.GET("/bookings/:bookingReference", public.GetBookingByRef)
+		publicGroup.POST("/blacklist/check", public.CheckPublicBlacklist)
 	}
 
 	// 2. Integration aliases matching BACKEND_INTEGRATION.md (/api/v1/public/*)
@@ -32,5 +33,6 @@ func RegisterPublicRoutes(router *gin.Engine) {
 		v1PublicGroup.GET("/categories/:id", public.GetPublicRoomDetail)
 		v1PublicGroup.POST("/bookings", public.CreateBooking)
 		v1PublicGroup.GET("/bookings/:bookingReference", public.GetBookingByRef)
+		v1PublicGroup.POST("/blacklist/check", public.CheckPublicBlacklist)
 	}
 }

@@ -34,6 +34,22 @@ type Reservation struct {
 	CheckOut         time.Time `gorm:"type:date;not null;index" json:"checkOut"`
 	Nights           int       `gorm:"not null" json:"nights"`
 	NumGuests        int       `gorm:"default:1;not null" json:"numGuests"`
+	Adults           int       `gorm:"default:1;not null" json:"adults"`
+	Children         int       `gorm:"default:0;not null" json:"children"`
+	MealPlan         string    `gorm:"size:10;not null;default:'EP'" json:"mealPlan"`
+	BookingSource    string    `gorm:"size:30;not null;default:'online'" json:"bookingSource"`
+	TravelAgencyName string    `gorm:"size:150" json:"travelAgencyName"`
+	Nationality      string    `gorm:"size:100;default:'Indian'" json:"nationality"`
+	IsForeignGuest   bool      `gorm:"not null;default:false" json:"isForeignGuest"`
+	IDType           string    `gorm:"size:30;default:'Aadhaar'" json:"idType"`
+	IDNumber         string    `gorm:"size:100" json:"idNumber"`
+	BagsCount        int       `gorm:"default:0;not null" json:"bagsCount"`
+	FoodPreference   string    `gorm:"size:50;default:'No Preference'" json:"foodPreference"`
+	ExtraServices    string    `gorm:"type:text;default:'[]'" json:"extraServices"`
+	PaymentMode      string    `gorm:"size:30" json:"paymentMode"`
+	AdvancePercent   float64   `gorm:"type:numeric(5,2);not null;default:0" json:"advancePercent"`
+	CreditLimit      float64   `gorm:"type:numeric(12,2);not null;default:25000" json:"creditLimit"`
+	RegisteredBy     string    `gorm:"size:150" json:"registeredBy"`
 	RoomRate         float64   `gorm:"type:numeric(10,2);not null" json:"roomRate"`
 	TotalAmount      float64   `gorm:"type:numeric(10,2);not null" json:"totalAmount"`
 	Status           string    `gorm:"size:30;not null;default:'confirmed';index" json:"status"` // pending, confirmed, checked_in, checked_out, cancelled

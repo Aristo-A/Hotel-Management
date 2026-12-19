@@ -68,7 +68,7 @@ type Payment struct {
 	BookingReference string     `gorm:"size:50" json:"bookingReference,omitempty"`
 	GuestName        string     `gorm:"size:150" json:"guestName,omitempty"`
 	Amount           float64    `gorm:"type:numeric(10,2);not null" json:"amount"`
-	Method           string     `gorm:"size:50;not null" json:"method"` // credit_card, cash, upi, bank_transfer, online
+	Method           string     `gorm:"size:50;not null" json:"method"` // cash, credit_card, debit_card, upi, online, online_banking, net_banking, bank_transfer, cheque
 	ReferenceNumber  string     `gorm:"size:100" json:"referenceNumber"`
 	TransactionID    string     `gorm:"size:100" json:"transactionId,omitempty"`
 	PaymentDate      time.Time  `gorm:"autoCreateTime;index" json:"paymentDate"`
@@ -88,18 +88,20 @@ func (Payment) TableName() string {
 	return "payments"
 }
 
-// FacilityCharge records staff-recorded incidental charges (restaurant, minibar, spa, etc.)
+// FacilityCharge records staff-recorded incidental charges (bar, swimming, restaurant, minibar, spa, etc.)
 type FacilityCharge struct {
-	ID              string    `gorm:"type:uuid;primaryKey" json:"id"`
-	HotelID         string    `gorm:"type:uuid;not null;index" json:"hotelId"`
-	ReservationID   string    `gorm:"type:uuid;not null;index" json:"reservationId"`
-	ChargedByUserID *string   `gorm:"type:uuid" json:"chargedByUserId,omitempty"`
-	ChargedBy       string    `gorm:"size:150" json:"chargedBy,omitempty"`
-	Category        string    `gorm:"size:50;not null;index" json:"category"` // restaurant, minibar, laundry, spa, room_service, other
-	Description     string    `gorm:"size:255;not null" json:"description"`
-	Amount          float64   `gorm:"type:numeric(10,2);not null" json:"amount"`
-	ChargedAt       time.Time `gorm:"autoCreateTime" json:"chargedAt"`
-	CreatedAt       time.Time `gorm:"autoCreateTime" json:"createdAt"`
+	ID                string     `gorm:"type:uuid;primaryKey" json:"id"`
+	HotelID           string     `gorm:"type:uuid;not null;index" json:"hotelId"`
+	ReservationID     string     `gorm:"type:uuid;not null;index" json:"reservationId"`
+	RoomID            *string    `gorm:"type:uuid;index" json:"roomId,omitempty"`
+	ChargedByUserID   *string    `gorm:"type:uuid" json:"chargedByUserId,omitempty"`
+	ChargedBy         string     `gorm:"size:150" json:"chargedBy,omitempty"`
+	Category          string     `gorm:"size:50;not null;index" json:"category"` // bar, swimming, restaurant, spa, laundry, minibar, room_service, gym, other
+	Description       string     `gorm:"size:255;not null" json:"description"`
+	Amount            float64    `gorm:"type:numeric(10,2);not null" json:"amount"`
+	SentToFrontDeskAt *time.Time `json:"sentToFrontDeskAt,omitempty"`
+	ChargedAt         time.Time  `gorm:"autoCreateTime" json:"chargedAt"`
+	CreatedAt         time.Time  `gorm:"autoCreateTime" json:"createdAt"`
 }
 
 func (f *FacilityCharge) BeforeCreate(tx *gorm.DB) error {

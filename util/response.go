@@ -90,6 +90,22 @@ var humanReadableFieldNames = map[string]string{
 	"status":          "Status",
 	"idtype":          "ID type",
 	"idnumber":        "ID number",
+	"adults":          "Number of adults",
+	"children":        "Number of children",
+	"mealplan":        "Meal plan",
+	"bookingsource":   "Booking source",
+	"travelagencyname": "Travel agency name",
+	"nationality":     "Nationality",
+	"bagscount":       "Number of bags",
+	"foodpreference":  "Food preference",
+	"paymentmode":     "Payment mode",
+	"creditlimit":     "Credit limit",
+	"reason":          "Reason",
+	"hotellocation":   "Hotel location",
+	"eprate":          "EP meal rate",
+	"cprate":          "CP meal rate",
+	"maprate":         "MAP meal rate",
+	"aprate":          "AP meal rate",
 }
 
 // FormatBindingError converts JSON binding and validation errors into friendly human-readable strings

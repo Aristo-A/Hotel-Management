@@ -54,6 +54,7 @@ func setupInventoryTestDB(t *testing.T) {
 		&models.FacilityCharge{},
 		&models.HousekeepingLog{},
 		&models.ActivityLog{},
+		&models.GuestBlacklist{},
 	)
 	if err != nil {
 		t.Fatalf("failed to migrate test tables: %v", err)
